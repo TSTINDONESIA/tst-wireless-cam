@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.util.Range
 import android.hardware.camera2.CaptureRequest
 import android.os.BatteryManager
 import android.os.Bundle
@@ -463,6 +464,10 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         cm.cameraIdList.map { cm.getCameraCharacteristics(it) }.firstOrNull { it.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
     } catch (_: Exception) { null }
     private val maxFps: Int by lazy { backCamera()?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.maxOfOrNull { it.upper } ?: 60 }
+    private val fpsRanges: List<Range<Int>> by lazy { backCamera()?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList() ?: emptyList() }
+    /** Best AE range that runs at exactly `fps` (e.g. [60,60]); null if the phone does not expose one. */
+    private fun pickFpsRange(fps: Int): Range<Int>? =
+        fpsRanges.filter { it.upper == fps }.maxByOrNull { it.lower } ?: fpsRanges.filter { it.upper > fps && it.lower <= fps }.minByOrNull { it.upper }
     private val awbSupported: Set<Int> by lazy { backCamera()?.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toSet() ?: wbModes.toSet() }
     private val minFocusDiopter: Float by lazy { backCamera()?.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 10f }
 
@@ -477,8 +482,10 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
             val wb = wbModes[wbIdx.coerceIn(0, wbModes.lastIndex)]
             val manual = manualCamera; val iso = manualIso; val shutter = manualShutterNs
             val af = focusAuto; val focus = manualFocus
+            val fpsRange = pickFpsRange(selFps())
             src.setCustomRequest { b ->
                 b.set(CaptureRequest.CONTROL_AWB_MODE, wb)
+                if (fpsRange != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
                 if (manual) {
                     b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                     b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
@@ -606,8 +613,12 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         // VIDEO: frame rate + resolution
         val videoP = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         videoP.addView(text("FRAME RATE", 11f, CYAN, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
-        chipGroup(videoP, fpsList.map { "$it FPS" }, fpsChips, 4, { fpsList[it] <= maxFps }) { i -> fpsIdx = i; refreshChips(); applyVideoSettings() }
-        videoP.addView(text("Maks. kamera ini: $maxFps FPS", 10f, MUTED).apply { setPadding(dp(4), dp(2), 0, 0) })
+        chipGroup(videoP, fpsList.map { "$it FPS" }, fpsChips, 4, { true }) { i ->
+            fpsIdx = i
+            if (fpsList[i] > maxFps) toast("Kamera HP ini melaporkan maks $maxFps FPS di mode biasa. ${fpsList[i]} FPS tetap dicoba, hasil bisa turun.")
+            refreshChips(); applyVideoSettings()
+        }
+        videoP.addView(text("Kamera HP melaporkan maks $maxFps FPS (mode biasa). Semua pilihan tetap bisa dicoba.", 10f, MUTED).apply { setPadding(dp(4), dp(2), 0, 0) })
         videoP.addView(text("RESOLUSI", 11f, CYAN, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
         chipGroup(videoP, resNames, resChips, 4, { true }) { i -> resIdx = i; refreshChips(); applyVideoSettings() }
         videoP.addView(text("Langsung diterapkan. Saat LIVE, stream restart sebentar.", 10f, MUTED).apply { setPadding(dp(4), dp(10), 0, 0) })
