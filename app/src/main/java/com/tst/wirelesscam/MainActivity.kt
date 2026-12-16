@@ -1,6 +1,8 @@
 package com.tst.wirelesscam
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -14,6 +16,12 @@ import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.view.animation.LinearInterpolator
 import android.text.InputType
 import android.view.Gravity
 import android.view.SurfaceHolder
@@ -29,7 +37,10 @@ import androidx.core.content.ContextCompat
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.video.Camera2Source
 import com.pedro.library.srt.SrtStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * TST Wireless Cam
@@ -54,6 +65,15 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         private val RED = Color.parseColor("#FF5264")
         private val AMBER = Color.parseColor("#FFB547")
         private val STROKE = Color.parseColor("#263858")
+        private val TALLY_RED = Color.parseColor("#FF1F3D")
+        private val TALLY_GREEN = Color.parseColor("#1FE06B")
+
+        // Tally states
+        private const val T_OFF = 0        // tally disabled
+        private const val T_OFFLINE = 1    // enabled, not connected to vMix
+        private const val T_IDLE = 2       // connected, camera not on PGM/PVW
+        private const val T_PREVIEW = 3    // camera in Preview
+        private const val T_PROGRAM = 4    // camera in Program (LIVE)
     }
 
     private val resNames = listOf("720p", "1080p", "1440p", "4K")
@@ -103,15 +123,35 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     private lateinit var irisSeek: SeekBar
     private lateinit var zoomSeek: SeekBar
 
+    // vMix tally
+    private lateinit var etApiPort: EditText
+    private lateinit var etInput: EditText
+    private lateinit var swTally: SwitchCompat
+    private lateinit var tallyBorder: View
+    private lateinit var tallyBadge: TextView
+    private lateinit var swTallyVib: SwitchCompat
+    private lateinit var swTallyBeep: SwitchCompat
+    private var tallyState = -1
+    private var tallyLiveSince = 0L
+    private var tallyPulse: ObjectAnimator? = null
+    private var tallyTone: ToneGenerator? = null
+    private val tallyGen = AtomicInteger(0)
+    @Volatile private var tallySocket: Socket? = null
+    @Volatile private var tallyThread: Thread? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("tst_cam", MODE_PRIVATE)
+        if (prefs.getBoolean("tally_only", false)) {
+            startActivity(Intent(this, TallyActivity::class.java)); finish(); return
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         surface = SurfaceView(this)
         surface.holder.addCallback(this)
         stream = SrtStream(this, this)
         setContentView(buildUi())
         loadConfig()
+        restartTally()
         autoStartPending = swAutoStart.isChecked
         ensurePermissions()
         setStatus("READY")
@@ -119,6 +159,9 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     }
 
     override fun onDestroy() {
+        stopTally()
+        tallyPulse?.cancel()
+        try { tallyTone?.release() } catch (_: Exception) {}
         ui.removeCallbacksAndMessages(null)
         retryHandler.removeCallbacksAndMessages(null)
         try {
@@ -233,6 +276,158 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     override fun onAuthError() = runOnUiThread { setStatus("AUTH ERROR") }
     override fun onAuthSuccess() {}
 
+    // ───────────────────────── vMix TALLY ─────────────────────────
+    // Connects to the vMix TCP API (default port 8099) and sends "SUBSCRIBE TALLY".
+    // vMix answers "TALLY OK 0120..." : one digit per input (0 = off, 1 = Program, 2 = Preview).
+    private fun restartTally() {
+        stopTally()
+        if (!::swTally.isInitialized || !swTally.isChecked) { applyTally(T_OFF); return }
+        val host = etIp.text.toString().trim()
+        val apiPort = etApiPort.text.toString().trim().toIntOrNull() ?: 8099
+        val input = etInput.text.toString().trim().toIntOrNull() ?: 0
+        if (host.isEmpty() || input < 1) { applyTally(T_OFF); return }
+        val gen = tallyGen.get()
+        applyTally(T_OFFLINE)
+        tallyThread = Thread { tallyLoop(gen, host, apiPort, input) }.apply { isDaemon = true; start() }
+    }
+
+    private fun stopTally() {
+        tallyGen.incrementAndGet()
+        try { tallySocket?.close() } catch (_: Exception) {}
+        tallySocket = null
+        tallyThread?.interrupt()
+        tallyThread = null
+    }
+
+    private fun postTally(gen: Int, state: Int) {
+        if (gen != tallyGen.get()) return
+        runOnUiThread { if (gen == tallyGen.get()) applyTally(state) }
+    }
+
+    private fun tallyLoop(gen: Int, host: String, port: Int, input: Int) {
+        while (gen == tallyGen.get()) {
+            var sock: Socket? = null
+            try {
+                sock = Socket()
+                sock.keepAlive = true
+                sock.tcpNoDelay = true
+                sock.connect(InetSocketAddress(host, port), 3000)
+                tallySocket = sock
+                sock.getOutputStream().apply { write("SUBSCRIBE TALLY\r\n".toByteArray(Charsets.US_ASCII)); flush() }
+                val reader = sock.getInputStream().bufferedReader(Charsets.US_ASCII)
+                while (gen == tallyGen.get()) {
+                    val line = reader.readLine() ?: break
+                    when {
+                        line.startsWith("TALLY OK ") -> {
+                            val digits = line.removePrefix("TALLY OK ").trim()
+                            val state = when (digits.getOrNull(input - 1)) {
+                                '1' -> T_PROGRAM
+                                '2' -> T_PREVIEW
+                                else -> T_IDLE
+                            }
+                            postTally(gen, state)
+                        }
+                        line.startsWith("SUBSCRIBE OK") -> postTally(gen, T_IDLE)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                return
+            } catch (_: Exception) {
+            } finally {
+                try { sock?.close() } catch (_: Exception) {}
+            }
+            if (gen != tallyGen.get()) return
+            postTally(gen, T_OFFLINE)
+            try { Thread.sleep(2000) } catch (_: InterruptedException) { return }
+        }
+    }
+
+    private fun tallyName(): String = etName.text.toString().trim().ifEmpty { "CAM" }
+
+    private fun tallyBadgeText(state: Int): String = when (state) {
+        T_PROGRAM -> {
+            val sec = (SystemClock.elapsedRealtime() - tallyLiveSince) / 1000
+            "●  LIVE  •  ${tallyName()}  •  " + String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60)
+        }
+        T_PREVIEW -> "●  PREVIEW  •  ${tallyName()}"
+        T_IDLE -> "TALLY  •  ${tallyName()}  •  STANDBY"
+        else -> "TALLY  •  OFFLINE"
+    }
+
+    private val tallyTicker = object : Runnable {
+        override fun run() {
+            if (tallyState == T_PROGRAM) {
+                tallyBadge.text = tallyBadgeText(T_PROGRAM)
+                ui.postDelayed(this, 500)
+            }
+        }
+    }
+
+    private fun tallyFeedback(level: Int) {
+        if (::swTallyVib.isInitialized && swTallyVib.isChecked) try {
+            @Suppress("DEPRECATION")
+            val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            if (v != null && v.hasVibrator()) {
+                val pattern = when (level) { 2 -> longArrayOf(0, 250, 100, 250); 1 -> longArrayOf(0, 120); else -> longArrayOf(0, 40) }
+                @Suppress("DEPRECATION")
+                if (android.os.Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(pattern, -1)) else v.vibrate(pattern, -1)
+            }
+        } catch (_: Exception) {}
+        if (::swTallyBeep.isInitialized && swTallyBeep.isChecked && level > 0) try {
+            if (tallyTone == null) tallyTone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80)
+            tallyTone?.startTone(if (level == 2) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_BEEP, 200)
+        } catch (_: Exception) {}
+    }
+
+    private fun applyTally(state: Int) {
+        if (!::tallyBorder.isInitialized) return
+        if (state == tallyState) return
+        val prev = tallyState
+        tallyState = state
+        val border = android.graphics.drawable.GradientDrawable().apply { setColor(Color.TRANSPARENT) }
+        val badgeBg = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(10).toFloat() }
+        ui.removeCallbacks(tallyTicker)
+        tallyPulse?.cancel(); tallyBorder.alpha = 1f
+        when (state) {
+            T_PROGRAM -> {
+                tallyLiveSince = SystemClock.elapsedRealtime()
+                border.setStroke(dp(10), TALLY_RED)
+                tallyBorder.background = border; tallyBorder.visibility = View.VISIBLE
+                badgeBg.setColor(TALLY_RED); tallyBadge.setTextColor(WHITE)
+                if (tallyPulse == null) tallyPulse = ObjectAnimator.ofFloat(tallyBorder, "alpha", 1f, 0.2f).apply {
+                    duration = 700; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; interpolator = LinearInterpolator()
+                }
+                tallyPulse?.start()
+                ui.post(tallyTicker)
+            }
+            T_PREVIEW -> {
+                border.setStroke(dp(10), TALLY_GREEN)
+                tallyBorder.background = border; tallyBorder.visibility = View.VISIBLE
+                badgeBg.setColor(TALLY_GREEN); tallyBadge.setTextColor(Color.BLACK)
+            }
+            T_IDLE -> {
+                tallyBorder.visibility = View.GONE
+                badgeBg.setColor(Color.argb(200, 8, 17, 34)); badgeBg.setStroke(dp(1), STROKE)
+                tallyBadge.setTextColor(MUTED)
+            }
+            T_OFFLINE -> {
+                tallyBorder.visibility = View.GONE
+                badgeBg.setColor(Color.argb(200, 8, 17, 34)); badgeBg.setStroke(dp(1), AMBER)
+                tallyBadge.setTextColor(AMBER)
+            }
+            else -> { tallyBorder.visibility = View.GONE; tallyBadge.visibility = View.GONE; return }
+        }
+        tallyBadge.text = tallyBadgeText(state)
+        tallyBadge.background = badgeBg
+        tallyBadge.visibility = View.VISIBLE
+
+        if (prev != -1) {
+            if (state == T_PROGRAM) tallyFeedback(2)
+            else if (state == T_PREVIEW) tallyFeedback(1)
+            else if (prev == T_PROGRAM) tallyFeedback(0)
+        }
+    }
+
     private fun camSource(): Camera2Source? = stream.videoSource as? Camera2Source
     private fun flip() { try { camSource()?.switchCamera(); torchOn = false; resetCameraControlsUi() } catch (_: Exception) { toast("Ganti kamera gagal") } }
     private fun torch() { try { val src = camSource() ?: return; if (torchOn) src.disableLantern() else src.enableLantern(); torchOn = !torchOn } catch (_: Exception) { toast("Senter tidak tersedia") } }
@@ -289,13 +484,17 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     private fun saveConfig() {
         prefs.edit().putString("name", etName.text.toString()).putString("ip", etIp.text.toString().trim()).putString("port", etPort.text.toString().trim())
             .putInt("res", spRes.selectedItemPosition).putInt("fps", spFps.selectedItemPosition).putInt("mode", spMode.selectedItemPosition)
-            .putBoolean("auto", swAuto.isChecked).putBoolean("autostart", swAutoStart.isChecked).apply()
+            .putBoolean("auto", swAuto.isChecked).putBoolean("autostart", swAutoStart.isChecked)
+            .putString("apiport", etApiPort.text.toString().trim()).putString("input", etInput.text.toString().trim()).putBoolean("tally", swTally.isChecked)
+            .putBoolean("t_vib", swTallyVib.isChecked).putBoolean("t_beep", swTallyBeep.isChecked).apply()
     }
 
     private fun loadConfig() {
         etName.setText(prefs.getString("name", "TST CAM 01")); etIp.setText(prefs.getString("ip", "")); etPort.setText(prefs.getString("port", "9001"))
         spRes.setSelection(prefs.getInt("res", 1).coerceIn(0, resNames.lastIndex)); spFps.setSelection(prefs.getInt("fps", 1).coerceIn(0, fpsList.lastIndex)); spMode.setSelection(prefs.getInt("mode", 1).coerceIn(0, modeNames.lastIndex))
         swAuto.isChecked = prefs.getBoolean("auto", true); swAutoStart.isChecked = prefs.getBoolean("autostart", false)
+        etApiPort.setText(prefs.getString("apiport", "8099")); etInput.setText(prefs.getString("input", "1")); swTally.isChecked = prefs.getBoolean("tally", true)
+        swTallyVib.isChecked = prefs.getBoolean("t_vib", true); swTallyBeep.isChecked = prefs.getBoolean("t_beep", false)
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -338,6 +537,9 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
 
         // dark overlay over preview, keeping camera image visible
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(18), dp(12), dp(18), dp(10)); background = rounded(Color.argb(225, 5, 12, 28)) }
+        val logoPill = FrameLayout(this).apply { background = rounded(Color.parseColor("#F4F8FF")); setPadding(dp(10), dp(4), dp(10), dp(4)) }
+        logoPill.addView(ImageView(this).apply { setImageResource(R.drawable.wc_logo); adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Wireless Cam vMix" }, FrameLayout.LayoutParams(WRAP, dp(40)))
+        top.addView(logoPill, LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(14) })
         val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         brand.addView(text("TST CONTROL", 19f, WHITE, true)); brand.addView(text("PTZ • WIRELESS CAMERA", 10f, CYAN, true))
         top.addView(brand, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -404,6 +606,10 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
         form.addView(text("NETWORK & STREAM SETTINGS", 15f, CYAN, true)); form.addView(text("SRT output configuration", 10f, MUTED))
         etName = field(form, "Camera Name", "TST CAM 01", InputType.TYPE_CLASS_TEXT); etIp = field(form, "vMix PC IP", "192.168.1.10", InputType.TYPE_CLASS_TEXT); etPort = field(form, "SRT Port", "9001", InputType.TYPE_CLASS_NUMBER)
+        form.addView(text("TALLY vMIX", 13f, CYAN, true).apply { setPadding(0, dp(18), 0, 0) }); form.addView(text("vMix: Settings → Web Controller / TCP API harus aktif (port 8099)", 10f, MUTED))
+        etInput = field(form, "Nomor Input kamera ini di vMix", "1", InputType.TYPE_CLASS_NUMBER); etApiPort = field(form, "vMix API Port", "8099", InputType.TYPE_CLASS_NUMBER)
+        swTally = toggle(form, "Aktifkan Tally")
+        swTallyVib = toggle(form, "Getar saat Preview / LIVE"); swTallyBeep = toggle(form, "Bunyi beep saat Preview / LIVE")
         spRes = spinner(form, "Resolution", resNames); spFps = spinner(form, "Frame Rate", fpsList.map { "$it FPS" }); spMode = spinner(form, "Latency / Quality", modeNames)
         swAuto = toggle(form, "Auto reconnect"); swAutoStart = toggle(form, "Auto start")
         val save = Button(this).apply {
@@ -412,6 +618,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
             background = rounded(BLUE)
             setOnClickListener {
                 saveConfig()
+                restartTally()
                 if (stream.isStreaming) {
                     toast("STOP dulu untuk menerapkan resolusi/FPS baru")
                 } else {
@@ -424,8 +631,18 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
                 }
             }
         }
-        form.addView(save, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(12) }); settingsPanel.addView(form)
+        val tallyOnly = Button(this).apply {
+            text = "MODE TALLY ONLY (tanpa kamera)"; setTextColor(WHITE); background = rounded(PANEL_2, STROKE)
+            setOnClickListener { saveConfig(); startActivity(Intent(this@MainActivity, TallyActivity::class.java)) }
+        }
+        form.addView(tallyOnly, LinearLayout.LayoutParams(MATCH, dp(44)).apply { topMargin = dp(12) })
+        form.addView(save, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(8) }); settingsPanel.addView(form)
         root.addView(settingsPanel, FrameLayout.LayoutParams(dp(370), MATCH, Gravity.END).apply { setMargins(0, dp(82), dp(10), dp(150)) })
+        // Tally badge + screen border (on top of everything, never intercepts touches)
+        tallyBadge = text("", 13f, WHITE, true).apply { setPadding(dp(14), dp(7), dp(14), dp(7)); visibility = View.GONE; letterSpacing = 0.05f }
+        root.addView(tallyBadge, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(18), dp(80), 0, 0) })
+        tallyBorder = View(this).apply { visibility = View.GONE; isClickable = false; isFocusable = false }
+        root.addView(tallyBorder, FrameLayout.LayoutParams(MATCH, MATCH))
         return root
     }
 

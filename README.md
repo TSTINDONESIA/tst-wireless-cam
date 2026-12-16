@@ -10,6 +10,24 @@ Aplikasi Android kamera wireless untuk mengirim video + audio langsung ke **vMix
 - Zoom slider.
 - Settings drawer untuk IP vMix, port SRT, resolusi, FPS, latency/quality, auto reconnect dan auto start.
 
+## Tally vMix
+Layar HP menampilkan tally langsung dari vMix:
+- **Border merah berdenyut + badge `LIVE • nama kamera • timer`** saat kamera sedang tayang (Program). HP bergetar (opsional beep) saat Preview dan LIVE.
+- **Border hijau + badge `PREVIEW • NEXT`** saat kamera ada di Preview.
+- Badge abu `STANDBY` = tersambung ke vMix tapi kamera tidak aktif; badge kuning `OFFLINE` = belum tersambung (otomatis mencoba lagi tiap 2 detik).
+
+Cara pakai:
+1. Di vMix: **Settings → Web Controller** → aktifkan **TCP API** (port default `8099`). Izinkan port 8099 di Windows Firewall.
+2. Di HP: SETTINGS → isi **Nomor Input kamera ini di vMix** (nomor input SRT kamera ini, mulai dari 1), cek **vMix API Port** (8099), aktifkan **Tally**.
+3. SAVE & APPLY. IP vMix memakai IP PC yang sama dengan pengaturan SRT.
+
+### Tally Only (HP kedua untuk kamera HDMI / kamera pro)
+HP tanpa kamera yang hanya menampilkan tally: layar penuh **merah = LIVE**, **hijau = PREVIEW**.
+1. Buka aplikasi → SETTINGS → **MODE TALLY ONLY**.
+2. Tekan ⚙, isi IP PC vMix, API port 8099, dan nomor input kamera di vMix → SIMPAN & SAMBUNGKAN.
+Fitur layar Tally: nama kamera besar, timer on-air (`LIVE 00:42`), border berdenyut saat LIVE, getar/beep saat Preview & LIVE, senter berkedip (opsional), transisi warna halus, layar meredup saat standby, indikator baterai + koneksi vMix. Pengaturan terkunci: **tahan ⚙** untuk membuka.
+3. Aktifkan "Langsung buka mode Tally" agar HP selalu masuk mode ini. Untuk kembali ke kamera, tekan ⚙ → KELUAR KE MODE KAMERA.
+
 ## Manual Camera Control
 Panel **Exposure / Camera** menyediakan:
 - Manual / Auto Exposure.
