@@ -107,6 +107,9 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     private var wbIdx = 0
     private var evIdx = 0
     private var focusAuto = true
+    private var stabIdx = 0
+    private val stabChips = mutableListOf<Button>()
+    private val stabLabels = listOf("MATI", "STABIL", "ULTRA STABIL")
     private var appliedKey = ""
     private val wbLabels = listOf("AUTO", "SIANG", "MENDUNG", "TEDUH", "LAMPU", "NEON")
     private val wbNames = listOf("Auto (otomatis)", "Daylight  ±5500K  (siang / outdoor cerah)", "Cloudy  ±6500K  (mendung)", "Shade  ±7500K  (teduh / bayangan)", "Tungsten  ±3000K  (lampu kuning / indoor)", "Fluorescent  ±4000K  (lampu neon / TL)")
@@ -120,6 +123,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     private val tabButtons = mutableListOf<Button>()
     private val tabPanels = mutableListOf<View>()
     private lateinit var wbCaption: TextView
+    private lateinit var stabCaption: TextView
     private lateinit var zoomLabel: TextView
     private lateinit var mainBtn: Button
     private lateinit var controlsPanel: ScrollView
@@ -468,6 +472,11 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     /** Best AE range that runs at exactly `fps` (e.g. [60,60]); null if the phone does not expose one. */
     private fun pickFpsRange(fps: Int): Range<Int>? =
         fpsRanges.filter { it.upper == fps }.maxByOrNull { it.lower } ?: fpsRanges.filter { it.upper > fps && it.lower <= fps }.minByOrNull { it.upper }
+    private val eisModes: Set<Int> by lazy { backCamera()?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.toSet() ?: emptySet() }
+    private val oisModes: Set<Int> by lazy { backCamera()?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.toSet() ?: emptySet() }
+    private val hasEis get() = eisModes.contains(1)            // VIDEO_STABILIZATION_MODE_ON
+    private val hasPreviewStab get() = eisModes.contains(2)    // PREVIEW_STABILIZATION (Android 13+)
+    private val hasOis get() = oisModes.contains(1)            // OPTICAL_STABILIZATION_MODE_ON
     private val awbSupported: Set<Int> by lazy { backCamera()?.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toSet() ?: wbModes.toSet() }
     private val minFocusDiopter: Float by lazy { backCamera()?.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 10f }
 
@@ -483,9 +492,19 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
             val manual = manualCamera; val iso = manualIso; val shutter = manualShutterNs
             val af = focusAuto; val focus = manualFocus
             val fpsRange = pickFpsRange(selFps())
+            val stab = stabIdx; val eis = hasEis; val pv = hasPreviewStab; val ois = hasOis
             src.setCustomRequest { b ->
                 b.set(CaptureRequest.CONTROL_AWB_MODE, wb)
                 if (fpsRange != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+                // Stabilisasi: MATI / STABIL (OIS + EIS) / ULTRA (OIS + preview stabilization Android 13+, fallback EIS)
+                if (stab == 0) {
+                    if (eis || pv) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                    if (ois) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                } else {
+                    if (ois) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                    val mode = if (stab == 2 && pv) 2 else if (eis) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON else -1
+                    if (mode >= 0) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
+                }
                 if (manual) {
                     b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                     b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
@@ -544,7 +563,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
 
     private fun saveConfig() {
         prefs.edit().putString("name", etName.text.toString()).putString("ip", etIp.text.toString().trim()).putString("port", etPort.text.toString().trim())
-            .putInt("res", resIdx).putInt("fps", fpsIdx).putInt("wb", wbIdx).putInt("mode", spMode.selectedItemPosition)
+            .putInt("res", resIdx).putInt("fps", fpsIdx).putInt("wb", wbIdx).putInt("stab", stabIdx).putInt("mode", spMode.selectedItemPosition)
             .putBoolean("auto", swAuto.isChecked).putBoolean("autostart", swAutoStart.isChecked)
             .putString("apiport", etApiPort.text.toString().trim()).putString("input", etInput.text.toString().trim()).putBoolean("tally", swTally.isChecked)
             .putBoolean("t_vib", swTallyVib.isChecked).putBoolean("t_beep", swTallyBeep.isChecked).apply()
@@ -552,7 +571,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
 
     private fun loadConfig() {
         etName.setText(prefs.getString("name", "TST CAM 01")); etIp.setText(prefs.getString("ip", "")); etPort.setText(prefs.getString("port", "9001"))
-        resIdx = prefs.getInt("res", 1).coerceIn(0, resNames.lastIndex); fpsIdx = prefs.getInt("fps", 1).coerceIn(0, fpsList.lastIndex); wbIdx = prefs.getInt("wb", 0).coerceIn(0, wbModes.lastIndex); spMode.setSelection(prefs.getInt("mode", 1).coerceIn(0, modeNames.lastIndex))
+        resIdx = prefs.getInt("res", 1).coerceIn(0, resNames.lastIndex); fpsIdx = prefs.getInt("fps", 1).coerceIn(0, fpsList.lastIndex); wbIdx = prefs.getInt("wb", 0).coerceIn(0, wbModes.lastIndex); stabIdx = prefs.getInt("stab", 0).coerceIn(0, 2); spMode.setSelection(prefs.getInt("mode", 1).coerceIn(0, modeNames.lastIndex))
         swAuto.isChecked = prefs.getBoolean("auto", true); swAutoStart.isChecked = prefs.getBoolean("autostart", false)
         etApiPort.setText(prefs.getString("apiport", "8099")); etInput.setText(prefs.getString("input", "1")); swTally.isChecked = prefs.getBoolean("tally", true)
         swTallyVib.isChecked = prefs.getBoolean("t_vib", true); swTallyBeep.isChecked = prefs.getBoolean("t_beep", false)
@@ -621,6 +640,14 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         videoP.addView(text("Kamera HP melaporkan maks $maxFps FPS (mode biasa). Semua pilihan tetap bisa dicoba.", 10f, MUTED).apply { setPadding(dp(4), dp(2), 0, 0) })
         videoP.addView(text("RESOLUSI", 11f, CYAN, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
         chipGroup(videoP, resNames, resChips, 4, { true }) { i -> resIdx = i; refreshChips(); applyVideoSettings() }
+        videoP.addView(text("STABILISASI (anti goyang)", 11f, CYAN, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+        chipGroup(videoP, stabLabels, stabChips, 3, { true }) { i ->
+            stabIdx = i
+            if (i > 0 && !hasEis && !hasPreviewStab && !hasOis) toast("HP ini tidak melaporkan stabilisasi hardware. Efeknya mungkin tidak terasa.")
+            refreshChips(); saveConfig(); applyVideoSettings()
+        }
+        stabCaption = text("", 10f, MUTED).apply { setPadding(dp(4), dp(2), 0, 0) }
+        videoP.addView(stabCaption)
         videoP.addView(text("Langsung diterapkan. Saat LIVE, stream restart sebentar.", 10f, MUTED).apply { setPadding(dp(4), dp(10), 0, 0) })
         ctl.addView(videoP)
 
@@ -754,7 +781,12 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     }
 
     private fun refreshChips() {
-        markChips(fpsChips, fpsIdx); markChips(resChips, resIdx); markChips(wbChips, wbIdx)
+        markChips(fpsChips, fpsIdx); markChips(resChips, resIdx); markChips(wbChips, wbIdx); markChips(stabChips, stabIdx)
+        if (::stabCaption.isInitialized) stabCaption.text = when (stabIdx) {
+            0 -> "Stabilisasi mati: gambar paling lebar, tanpa potongan."
+            1 -> "OIS + EIS${if (hasOis) "" else " (OIS tidak ada)"}: goyang berkurang, gambar terpotong ±5-10%."
+            else -> (if (hasPreviewStab) "Stabilisasi preview HP (Android 13+) + OIS" else "OIS + EIS (mode preview tidak ada di HP ini)") + ": paling stabil, gambar terpotong ±10-20%. Tripod atau gimbal tetap paling bagus."
+        }
         if (::wbCaption.isInitialized) wbCaption.text = wbNames[wbIdx.coerceIn(0, wbNames.lastIndex)]
     }
 
