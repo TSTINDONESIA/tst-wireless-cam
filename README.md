@@ -2,6 +2,12 @@
 
 Aplikasi Android kamera wireless untuk mengirim video + audio langsung ke **vMix lewat SRT** pada jaringan Wi-Fi lokal.
 
+## Tampilan Kamera (disederhanakan)
+Layar kamera kini hanya: preview + 1 bar bawah (`START/STOP`, zoom, `KAMERA`, `FLIP`, `SENTER`, `SETTING`).
+- **KAMERA** → tab **VIDEO** (Frame Rate 25/30/50/60 dan Resolusi, langsung diterapkan), **CAHAYA** (White Balance per situasi: Auto, Siang, Mendung, Teduh, Lampu, Neon + Exposure/ISO/Shutter), **FOKUS**.
+- **SETTING** → koneksi vMix, Tally, latency, auto reconnect.
+- Pilihan FPS/WB yang tidak didukung kamera HP otomatis diredupkan.
+
 ## Update UI
 - Dark premium broadcast-style dashboard.
 - Ikon kontrol untuk Exposure, Image, Focus, PTZ, dan Network.
