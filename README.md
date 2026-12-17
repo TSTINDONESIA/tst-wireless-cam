@@ -27,6 +27,13 @@ Cara pakai:
 2. Di HP: SETTINGS → isi **Nomor Input kamera ini di vMix** (nomor input SRT kamera ini, mulai dari 1), cek **vMix API Port** (8099), aktifkan **Tally**.
 3. SAVE & APPLY. IP vMix memakai IP PC yang sama dengan pengaturan SRT.
 
+### Tally langsung dari ATEM Mini (tanpa PC)
+HP bisa membaca PREVIEW / PROGRAM langsung dari **ATEM Mini** lewat jaringan (UDP port 9910), jadi vMix tidak perlu jalan.
+1. HP dan ATEM Mini harus satu jaringan (Wi-Fi/LAN yang sama). Cek IP ATEM di ATEM Setup.
+2. Di HP: SETTINGS (atau ⚙ di mode Tally Only) → **Sumber Tally = ATEM Mini**. Port otomatis 9910.
+3. Isi **IP ATEM** dan **nomor input** kamera ini (HDMI 1 = 1, HDMI 2 = 2, ...).
+4. Hijau **PREVIEW** saat input itu di Preview, merah **LIVE** saat Program. Di mode Tally Only, baris status menampilkan `PGM x • PVW y` dari ATEM untuk memastikan nomor input benar.
+
 ### Tally Only (HP kedua untuk kamera HDMI / kamera pro)
 HP tanpa kamera yang hanya menampilkan tally: layar penuh **merah = LIVE**, **hijau = PREVIEW**.
 1. Buka aplikasi → SETTINGS → **MODE TALLY ONLY**.

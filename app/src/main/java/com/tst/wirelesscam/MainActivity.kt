@@ -147,6 +147,8 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
 
     // vMix tally
     private lateinit var etApiPort: EditText
+    private lateinit var spTallySrc: Spinner
+    private lateinit var etTallyIp: EditText
     private lateinit var etInput: EditText
     private lateinit var swTally: SwitchCompat
     private lateinit var tallyBorder: View
@@ -308,16 +310,26 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     // ───────────────────────── vMix TALLY ─────────────────────────
     // Connects to the vMix TCP API (default port 8099) and sends "SUBSCRIBE TALLY".
     // vMix answers "TALLY OK 0120..." : one digit per input (0 = off, 1 = Program, 2 = Preview).
+    // Sumber tally: 0 = vMix (TCP API 8099), 1 = ATEM Mini langsung (UDP 9910, input HDMI N = nomor N).
+    private fun tallyDefaultPort(src: Int) = if (src == 1) AtemTally.PORT else 8099
+
+    private fun atemLoop(gen: Int, host: String, port: Int, input: Int) {
+        AtemTally.run(host, port, { gen == tallyGen.get() },
+            { pgm, pvw -> postTally(gen, when (input) { pgm -> T_PROGRAM; pvw -> T_PREVIEW; else -> T_IDLE }) },
+            { postTally(gen, T_OFFLINE) })
+    }
+
     private fun restartTally() {
         stopTally()
         if (!::swTally.isInitialized || !swTally.isChecked) { applyTally(T_OFF); return }
-        val host = etIp.text.toString().trim()
-        val apiPort = etApiPort.text.toString().trim().toIntOrNull() ?: 8099
+        val host = etTallyIp.text.toString().trim().ifEmpty { etIp.text.toString().trim() }
+        val apiPort = etApiPort.text.toString().trim().toIntOrNull() ?: tallyDefaultPort(spTallySrc.selectedItemPosition)
         val input = etInput.text.toString().trim().toIntOrNull() ?: 0
         if (host.isEmpty() || input < 1) { applyTally(T_OFF); return }
         val gen = tallyGen.get()
         applyTally(T_OFFLINE)
-        tallyThread = Thread { tallyLoop(gen, host, apiPort, input) }.apply { isDaemon = true; start() }
+        val atem = spTallySrc.selectedItemPosition == 1
+        tallyThread = Thread { if (atem) atemLoop(gen, host, apiPort, input) else tallyLoop(gen, host, apiPort, input) }.apply { isDaemon = true; start() }
     }
 
     private fun stopTally() {
@@ -566,6 +578,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
             .putInt("res", resIdx).putInt("fps", fpsIdx).putInt("wb", wbIdx).putInt("stab", stabIdx).putInt("mode", spMode.selectedItemPosition)
             .putBoolean("auto", swAuto.isChecked).putBoolean("autostart", swAutoStart.isChecked)
             .putString("apiport", etApiPort.text.toString().trim()).putString("input", etInput.text.toString().trim()).putBoolean("tally", swTally.isChecked)
+            .putInt("tally_src", spTallySrc.selectedItemPosition).putString("tally_ip", etTallyIp.text.toString().trim())
             .putBoolean("t_vib", swTallyVib.isChecked).putBoolean("t_beep", swTallyBeep.isChecked).apply()
     }
 
@@ -573,6 +586,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         etName.setText(prefs.getString("name", "TST CAM 01")); etIp.setText(prefs.getString("ip", "")); etPort.setText(prefs.getString("port", "9001"))
         resIdx = prefs.getInt("res", 1).coerceIn(0, resNames.lastIndex); fpsIdx = prefs.getInt("fps", 1).coerceIn(0, fpsList.lastIndex); wbIdx = prefs.getInt("wb", 0).coerceIn(0, wbModes.lastIndex); stabIdx = prefs.getInt("stab", 0).coerceIn(0, 2); spMode.setSelection(prefs.getInt("mode", 1).coerceIn(0, modeNames.lastIndex))
         swAuto.isChecked = prefs.getBoolean("auto", true); swAutoStart.isChecked = prefs.getBoolean("autostart", false)
+        spTallySrc.setSelection(prefs.getInt("tally_src", 0).coerceIn(0, 1)); etTallyIp.setText(prefs.getString("tally_ip", ""))
         etApiPort.setText(prefs.getString("apiport", "8099")); etInput.setText(prefs.getString("input", "1")); swTally.isChecked = prefs.getBoolean("tally", true)
         swTallyVib.isChecked = prefs.getBoolean("t_vib", true); swTallyBeep.isChecked = prefs.getBoolean("t_beep", false)
     }
@@ -718,8 +732,18 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         form.addView(text("KONEKSI vMix", 14f, CYAN, true))
         settingsInfo = text("", 10f, MUTED); form.addView(settingsInfo)
         etName = field(form, "Nama Kamera", "TST CAM 01", InputType.TYPE_CLASS_TEXT); etIp = field(form, "IP PC vMix", "192.168.1.10", InputType.TYPE_CLASS_TEXT); etPort = field(form, "SRT Port", "9001", InputType.TYPE_CLASS_NUMBER)
-        form.addView(text("TALLY", 14f, CYAN, true).apply { setPadding(0, dp(20), 0, 0) }); form.addView(text("Di vMix aktifkan TCP API (port 8099)", 10f, MUTED))
-        etInput = field(form, "Nomor input kamera ini di vMix", "1", InputType.TYPE_CLASS_NUMBER); etApiPort = field(form, "vMix API Port", "8099", InputType.TYPE_CLASS_NUMBER)
+        form.addView(text("TALLY", 14f, CYAN, true).apply { setPadding(0, dp(20), 0, 0) })
+        form.addView(text("vMix: aktifkan TCP API (port 8099).  ATEM Mini: HP & ATEM satu jaringan, port 9910.", 10f, MUTED))
+        spTallySrc = spinner(form, "Sumber Tally", listOf("vMix (TCP API)", "ATEM Mini (langsung, tanpa PC)"))
+        etTallyIp = field(form, "IP ATEM (kosongkan = sama dengan IP PC vMix)", "mis. 192.168.1.240", InputType.TYPE_CLASS_TEXT)
+        etInput = field(form, "Nomor input kamera ini (HDMI 1 = 1)", "1", InputType.TYPE_CLASS_NUMBER); etApiPort = field(form, "Port Tally (vMix 8099 / ATEM 9910)", "8099", InputType.TYPE_CLASS_NUMBER)
+        spTallySrc.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                val cur = etApiPort.text.toString().trim()
+                if (cur.isEmpty() || cur == "8099" || cur == "9910") etApiPort.setText(tallyDefaultPort(pos).toString())
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
         swTally = toggle(form, "Aktifkan Tally")
         swTallyVib = toggle(form, "Getar saat Preview / LIVE"); swTallyBeep = toggle(form, "Bunyi beep saat Preview / LIVE")
         form.addView(text("STREAM", 14f, CYAN, true).apply { setPadding(0, dp(20), 0, 0) })
