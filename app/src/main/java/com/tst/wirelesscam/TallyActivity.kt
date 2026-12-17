@@ -202,7 +202,7 @@ class TallyActivity : AppCompatActivity() {
             setSelection(prefs.getInt("tally_src", 0).coerceIn(0, 1))
             form.addView(this, LinearLayout.LayoutParams(MATCH, dp(44)))
         }
-        etIp = field(form, "IP PC vMix / IP ATEM", prefs.getString("ip", "") ?: "", InputType.TYPE_CLASS_TEXT)
+        etIp = field(form, "IP ATEM / IP PC vMix", tallyHost(), InputType.TYPE_CLASS_TEXT)
         etPort = field(form, "Port Tally (vMix 8099 / ATEM 9910)", prefs.getString("apiport", "8099") ?: "8099", InputType.TYPE_CLASS_NUMBER)
         spSrc.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
@@ -239,8 +239,14 @@ class TallyActivity : AppCompatActivity() {
         return root
     }
 
+    // Host tally: "tally_ip" (diisi dari mode kamera atau layar ini), cadangan "ip" (IP PC vMix/SRT).
+    private fun tallyHost(): String =
+        prefs.getString("tally_ip", "")?.trim().orEmpty().ifEmpty { prefs.getString("ip", "")?.trim().orEmpty() }
+
+    private fun baseSub(input: Int, host: String, port: Int) = "INPUT $input  •  $host:$port"
+
     private fun save() {
-        prefs.edit().putString("tally_name", etName.text.toString().trim()).putString("ip", etIp.text.toString().trim())
+        prefs.edit().putString("tally_name", etName.text.toString().trim()).putString("tally_ip", etIp.text.toString().trim())
             .putString("apiport", etPort.text.toString().trim()).putString("input", etInput.text.toString().trim())
             .putInt("tally_src", spSrc.selectedItemPosition)
             .putBoolean("t_vib", swVibrate.isChecked).putBoolean("t_beep", swBeep.isChecked).putBoolean("t_flash", swFlash.isChecked)
@@ -252,13 +258,13 @@ class TallyActivity : AppCompatActivity() {
     // ───────────────────────── Connection ─────────────────────────
     private fun start() {
         stop()
-        val host = prefs.getString("ip", "")?.trim().orEmpty()
+        val host = tallyHost()
         val port = prefs.getString("apiport", "8099")?.trim()?.toIntOrNull() ?: 8099
         val input = prefs.getString("input", "1")?.trim()?.toIntOrNull() ?: 0
         val name = prefs.getString("tally_name", "")?.trim().orEmpty()
         nameView.text = name.ifEmpty { if (input > 0) "CAM $input" else "CAM" }
         if (host.isEmpty() || input < 1) { apply(T_NOCONFIG); panel.visibility = View.VISIBLE; return }
-        sub.text = "INPUT $input  •  $host:$port"
+        sub.text = baseSub(input, host, port)
         apply(T_OFFLINE)
         val g = gen.get()
         val atem = prefs.getInt("tally_src", 0) == 1
@@ -285,7 +291,14 @@ class TallyActivity : AppCompatActivity() {
                 atemInfo = "PGM $pgm • PVW $pvw"
                 post(g, when (input) { pgm -> T_PROGRAM; pvw -> T_PREVIEW; else -> T_IDLE })
             },
-            { atemInfo = ""; post(g, T_OFFLINE) })
+            { atemInfo = ""; post(g, T_OFFLINE) },
+            { msg ->
+                if (g == gen.get()) runOnUiThread {
+                    if (g == gen.get() && curState == T_OFFLINE)
+                        sub.text = baseSub(input, host, port) + (if (msg.isEmpty()) "" else "\n$msg")
+                }
+            },
+            { s -> AtemTally.bindToWifi(this@TallyActivity, s) })
     }
 
     private fun loop(g: Int, host: String, port: Int, input: Int) {

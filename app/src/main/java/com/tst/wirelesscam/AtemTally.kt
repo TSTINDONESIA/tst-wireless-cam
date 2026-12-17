@@ -1,9 +1,14 @@
 package com.tst.wirelesscam
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.PortUnreachableException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 /**
  * Tally langsung dari ATEM Mini (protokol UDP port 9910, tanpa PC).
@@ -40,20 +45,48 @@ object AtemTally {
     )
 
     /**
+     * Paksa socket UDP lewat jaringan Wi-Fi/Ethernet. Tanpa ini, Android bisa mengirim paket lewat data
+     * seluler bila Wi-Fi-nya "tanpa internet" (umum di router lokal untuk ATEM), sehingga IP 192.168.x.x
+     * tidak pernah terjangkau dan tally selamanya OFFLINE. Harus dipanggil SEBELUM socket di-connect.
+     */
+    @Suppress("DEPRECATION")
+    fun bindToWifi(ctx: Context, s: DatagramSocket) {
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = cm.allNetworks.firstOrNull {
+                val c = cm.getNetworkCapabilities(it)
+                c != null && (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            }
+            net?.bindSocket(s)
+        } catch (_: Exception) {}
+    }
+
+    /**
      * Loop blocking; berhenti saat alive() false. onTally(program, preview) dipanggil tiap berubah
      * (-1 = belum diketahui). onLost() dipanggil saat tidak tersambung / terputus (lalu mencoba lagi).
+     * onStatus(teks) melaporkan tahap/penyebab (teks kosong = semua normal) agar OFFLINE bisa didiagnosis.
+     * bind(socket) dipanggil sebelum connect (lihat bindToWifi).
      */
-    fun run(host: String, port: Int, alive: () -> Boolean, onTally: (Int, Int) -> Unit, onLost: () -> Unit) {
+    fun run(
+        host: String, port: Int, alive: () -> Boolean,
+        onTally: (Int, Int) -> Unit, onLost: () -> Unit,
+        onStatus: (String) -> Unit = {}, bind: (DatagramSocket) -> Unit = {}
+    ) {
         while (alive()) {
             var sock: DatagramSocket? = null
             try {
                 sock = DatagramSocket()
+                bind(sock)
                 sock.soTimeout = 1000
                 sock.connect(InetAddress.getByName(host), port)
+                onStatus("Mengirim hello ke ATEM …")
                 var session = -1
                 var last = 0
                 var pgm = -1
                 var pvw = -1
+                var gotAny = false
+                var reported = false
                 var lastRx = System.currentTimeMillis()
                 var lastHello = 0L
                 val buf = ByteArray(2048)
@@ -66,18 +99,30 @@ object AtemTally {
                     try {
                         sock.receive(pkt)
                     } catch (_: SocketTimeoutException) {
-                        if (System.currentTimeMillis() - lastRx > 5000) break
+                        if (System.currentTimeMillis() - lastRx > 5000) {
+                            onStatus(
+                                if (!gotAny) "Tidak ada balasan dari $host:$port. Cek: IP ATEM benar, HP satu Wi-Fi/LAN dengan ATEM, data seluler dimatikan, AP isolation router mati"
+                                else "Koneksi terputus (tidak ada paket 5 detik)"
+                            )
+                            break
+                        }
                         continue
                     }
+                    gotAny = true
                     lastRx = System.currentTimeMillis()
                     val n = pkt.length
                     if (n < 12) continue
                     val flags = (buf[0].toInt() and 0xFF) shr 3
                     val plen = minOf(n, ((buf[0].toInt() and 0x07) shl 8) or (buf[1].toInt() and 0xFF))
                     if (flags and 0x02 != 0) {                  // hello dibalas: ambil session id
-                        if (n >= 13 && buf[12].toInt() == 2) {
-                            session = u16(buf, 2); last = 0
-                            val a = ack(session, 0); sock.send(DatagramPacket(a, a.size))
+                        if (session < 0 && n >= 13) {
+                            if (buf[12].toInt() == 2) {
+                                session = u16(buf, 2); last = 0
+                                val a = ack(session, 0); sock.send(DatagramPacket(a, a.size))
+                                onStatus("Tersambung ke ATEM, menunggu status Program/Preview …")
+                            } else {
+                                onStatus("ATEM menolak sambungan (kode ${buf[12].toInt() and 0xFF}). Mungkin jumlah koneksi kontrol penuh — tutup klien lain lalu coba lagi")
+                            }
                         }
                         continue
                     }
@@ -100,7 +145,11 @@ object AtemTally {
                             p += cl
                         }
                         val a = ack(session, id); sock.send(DatagramPacket(a, a.size))
-                        if (np != pgm || nv != pvw) { pgm = np; pvw = nv; onTally(pgm, pvw) }
+                        if (np != pgm || nv != pvw) {
+                            pgm = np; pvw = nv
+                            if (!reported) { reported = true; onStatus("") }
+                            onTally(pgm, pvw)
+                        }
                     } else if (((last - id) and 0x7FFF) < 0x4000) {     // paket lama: cukup ACK ulang
                         val a = ack(session, id); sock.send(DatagramPacket(a, a.size))
                     } else {                                            // ada paket hilang: minta kirim ulang
@@ -109,7 +158,12 @@ object AtemTally {
                 }
             } catch (_: InterruptedException) {
                 return
-            } catch (_: Exception) {
+            } catch (e: UnknownHostException) {
+                onStatus("Alamat IP tidak valid: \"$host\"")
+            } catch (e: PortUnreachableException) {
+                onStatus("Ada perangkat di $host tetapi bukan ATEM (port $port ditolak). Cek IP ATEM")
+            } catch (e: Exception) {
+                onStatus("Error jaringan: ${e.javaClass.simpleName} ${e.message ?: ""}".trim())
             } finally { try { sock?.close() } catch (_: Exception) {} }
             if (!alive()) return
             onLost()

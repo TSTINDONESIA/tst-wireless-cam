@@ -316,7 +316,9 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     private fun atemLoop(gen: Int, host: String, port: Int, input: Int) {
         AtemTally.run(host, port, { gen == tallyGen.get() },
             { pgm, pvw -> postTally(gen, when (input) { pgm -> T_PROGRAM; pvw -> T_PREVIEW; else -> T_IDLE }) },
-            { postTally(gen, T_OFFLINE) })
+            { postTally(gen, T_OFFLINE) },
+            {},
+            { s -> AtemTally.bindToWifi(this, s) })
     }
 
     private fun restartTally() {
