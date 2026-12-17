@@ -73,14 +73,20 @@ object AtemTally {
         onTally: (Int, Int) -> Unit, onLost: () -> Unit,
         onStatus: (String) -> Unit = {}, bind: (DatagramSocket) -> Unit = {}
     ) {
+        var attempt = 0
         while (alive()) {
             var sock: DatagramSocket? = null
+            attempt++
+            // Percobaan ganjil: socket dipaksa lewat Wi-Fi; genap: jalur default Android (untuk membandingkan).
+            val useBind = attempt % 2 == 1
             try {
                 sock = DatagramSocket()
-                bind(sock)
+                if (useBind) bind(sock)
                 sock.soTimeout = 1000
                 sock.connect(InetAddress.getByName(host), port)
-                onStatus("Mengirim hello ke ATEM …")
+                val mode = (if (useBind) "bind Wi-Fi" else "jalur default") +
+                    ", IP HP " + (sock.localAddress?.hostAddress ?: "?")
+                onStatus("Mengirim hello ke ATEM … ($mode)")
                 var session = -1
                 var last = 0
                 var pgm = -1
@@ -101,7 +107,7 @@ object AtemTally {
                     } catch (_: SocketTimeoutException) {
                         if (System.currentTimeMillis() - lastRx > 5000) {
                             onStatus(
-                                if (!gotAny) "Tidak ada balasan dari $host:$port. Cek: IP ATEM benar, HP satu Wi-Fi/LAN dengan ATEM, data seluler dimatikan, AP isolation router mati"
+                                if (!gotAny) "Tidak ada balasan dari $host:$port ($mode). Cek: IP ATEM benar, HP satu Wi-Fi/LAN dengan ATEM, data seluler dimatikan, AP isolation router mati"
                                 else "Koneksi terputus (tidak ada paket 5 detik)"
                             )
                             break
