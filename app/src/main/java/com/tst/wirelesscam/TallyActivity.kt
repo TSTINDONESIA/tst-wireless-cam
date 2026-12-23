@@ -206,6 +206,7 @@ class TallyActivity : AppCompatActivity() {
         etPort = field(form, "Port Tally (vMix 8099 / ATEM 9910)", prefs.getString("apiport", "8099") ?: "8099", InputType.TYPE_CLASS_NUMBER)
         spSrc.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                etIp.setText(tallyHost(pos))
                 val cur = etPort.text.toString().trim()
                 if (cur.isEmpty() || cur == "8099" || cur == "9910") etPort.setText(if (pos == 1) "9910" else "8099")
             }
@@ -239,14 +240,16 @@ class TallyActivity : AppCompatActivity() {
         return root
     }
 
-    // Host tally: "tally_ip" (diisi dari mode kamera atau layar ini), cadangan "ip" (IP PC vMix/SRT).
-    private fun tallyHost(): String =
-        prefs.getString("tally_ip", "")?.trim().orEmpty().ifEmpty { prefs.getString("ip", "")?.trim().orEmpty() }
+    // IP vMix dan IP ATEM disimpan terpisah supaya tidak saling menimpa.
+    private fun pref(key: String) = prefs.getString(key, "")?.trim().orEmpty()
+    private fun tallyHost(src: Int = prefs.getInt("tally_src", 0)): String =
+        if (src == 1) pref("tally_ip").ifEmpty { pref("ip") }
+        else pref("tally_vmix_ip").ifEmpty { pref("ip") }.ifEmpty { pref("tally_ip") }
 
     private fun baseSub(input: Int, host: String, port: Int) = "INPUT $input  •  $host:$port"
 
     private fun save() {
-        prefs.edit().putString("tally_name", etName.text.toString().trim()).putString("tally_ip", etIp.text.toString().trim())
+        prefs.edit().putString("tally_name", etName.text.toString().trim()).putString(if (spSrc.selectedItemPosition == 1) "tally_ip" else "tally_vmix_ip", etIp.text.toString().trim())
             .putString("apiport", etPort.text.toString().trim()).putString("input", etInput.text.toString().trim())
             .putInt("tally_src", spSrc.selectedItemPosition)
             .putBoolean("t_vib", swVibrate.isChecked).putBoolean("t_beep", swBeep.isChecked).putBoolean("t_flash", swFlash.isChecked)
@@ -259,7 +262,9 @@ class TallyActivity : AppCompatActivity() {
     private fun start() {
         stop()
         val host = tallyHost()
-        val port = prefs.getString("apiport", "8099")?.trim()?.toIntOrNull() ?: 8099
+        val atemSrc = prefs.getInt("tally_src", 0) == 1
+        val typed = pref("apiport").toIntOrNull()
+        val port = if (typed == null || typed == (if (atemSrc) 8099 else 9910)) (if (atemSrc) 9910 else 8099) else typed
         val input = prefs.getString("input", "1")?.trim()?.toIntOrNull() ?: 0
         val name = prefs.getString("tally_name", "")?.trim().orEmpty()
         nameView.text = name.ifEmpty { if (input > 0) "CAM $input" else "CAM" }
@@ -302,28 +307,38 @@ class TallyActivity : AppCompatActivity() {
     }
 
     private fun loop(g: Int, host: String, port: Int, input: Int) {
+        var useWifi = true
         while (g == gen.get()) {
             var s: Socket? = null
             try {
-                s = Socket(); s.keepAlive = true; s.tcpNoDelay = true
+                s = Socket()
+                if (useWifi) AtemTally.bindToWifi(this, s)
+                s.keepAlive = true; s.tcpNoDelay = true
                 s.connect(InetSocketAddress(host, port), 3000)
                 sock = s
                 s.getOutputStream().apply { write("SUBSCRIBE TALLY\r\n".toByteArray(Charsets.US_ASCII)); flush() }
                 val r = s.getInputStream().bufferedReader(Charsets.US_ASCII)
+                var gotTally = false
+                runOnUiThread { if (g == gen.get()) sub.text = baseSub(input, host, port) }
                 while (g == gen.get()) {
                     val line = r.readLine() ?: break
                     when {
                         line.startsWith("TALLY OK ") -> {
                             val d = line.removePrefix("TALLY OK ").trim()
+                            gotTally = true
                             post(g, when (d.getOrNull(input - 1)) { '1' -> T_PROGRAM; '2' -> T_PREVIEW; else -> T_IDLE })
                         }
-                        line.startsWith("SUBSCRIBE OK") -> post(g, T_IDLE)
+                        line.startsWith("SUBSCRIBE OK") && !gotTally -> post(g, T_IDLE)
                     }
                 }
             } catch (_: InterruptedException) { return } catch (_: Exception) {
+                runOnUiThread {
+                    if (g == gen.get()) sub.text = baseSub(input, host, port) + "\nCek: TCP API vMix aktif, firewall port $port, Wi-Fi sama"
+                }
             } finally { try { s?.close() } catch (_: Exception) {} }
             if (g != gen.get()) return
             post(g, T_OFFLINE)
+            useWifi = !useWifi
             try { Thread.sleep(2000) } catch (_: InterruptedException) { return }
         }
     }

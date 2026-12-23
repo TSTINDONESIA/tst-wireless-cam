@@ -324,8 +324,13 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     private fun restartTally() {
         stopTally()
         if (!::swTally.isInitialized || !swTally.isChecked) { applyTally(T_OFF); return }
-        val host = etTallyIp.text.toString().trim().ifEmpty { etIp.text.toString().trim() }
-        val apiPort = etApiPort.text.toString().trim().toIntOrNull() ?: tallyDefaultPort(spTallySrc.selectedItemPosition)
+        // vMix selalu memakai IP PC vMix. Kolom IP ATEM hanya berlaku untuk sumber ATEM.
+        val pcIp = etIp.text.toString().trim()
+        val host = if (spTallySrc.selectedItemPosition == 1) etTallyIp.text.toString().trim().ifEmpty { pcIp } else pcIp
+        val src = spTallySrc.selectedItemPosition
+        val typed = etApiPort.text.toString().trim().toIntOrNull()
+        // Port bawaan sumber lain yang tertinggal (8099 / 9910) diabaikan.
+        val apiPort = if (typed == null || typed == tallyDefaultPort(1 - src)) tallyDefaultPort(src) else typed
         val input = etInput.text.toString().trim().toIntOrNull() ?: 0
         if (host.isEmpty() || input < 1) { applyTally(T_OFF); return }
         val gen = tallyGen.get()
@@ -348,16 +353,19 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     }
 
     private fun tallyLoop(gen: Int, host: String, port: Int, input: Int) {
+        var useWifi = true
         while (gen == tallyGen.get()) {
             var sock: Socket? = null
             try {
                 sock = Socket()
+                if (useWifi) AtemTally.bindToWifi(this, sock)
                 sock.keepAlive = true
                 sock.tcpNoDelay = true
                 sock.connect(InetSocketAddress(host, port), 3000)
                 tallySocket = sock
                 sock.getOutputStream().apply { write("SUBSCRIBE TALLY\r\n".toByteArray(Charsets.US_ASCII)); flush() }
                 val reader = sock.getInputStream().bufferedReader(Charsets.US_ASCII)
+                var gotTally = false
                 while (gen == tallyGen.get()) {
                     val line = reader.readLine() ?: break
                     when {
@@ -368,9 +376,10 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
                                 '2' -> T_PREVIEW
                                 else -> T_IDLE
                             }
+                            gotTally = true
                             postTally(gen, state)
                         }
-                        line.startsWith("SUBSCRIBE OK") -> postTally(gen, T_IDLE)
+                        line.startsWith("SUBSCRIBE OK") && !gotTally -> postTally(gen, T_IDLE)
                     }
                 }
             } catch (_: InterruptedException) {
@@ -381,6 +390,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
             }
             if (gen != tallyGen.get()) return
             postTally(gen, T_OFFLINE)
+            useWifi = !useWifi // coba bergantian: lewat Wi-Fi, lalu rute biasa
             try { Thread.sleep(2000) } catch (_: InterruptedException) { return }
         }
     }
@@ -582,6 +592,8 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
             .putString("apiport", etApiPort.text.toString().trim()).putString("input", etInput.text.toString().trim()).putBoolean("tally", swTally.isChecked)
             .putInt("tally_src", spTallySrc.selectedItemPosition).putString("tally_ip", etTallyIp.text.toString().trim())
             .putBoolean("t_vib", swTallyVib.isChecked).putBoolean("t_beep", swTallyBeep.isChecked).apply()
+        // IP PC vMix di mode kamera menggantikan IP vMix lama dari mode Tally Only.
+        if (etIp.text.toString().trim().isNotEmpty()) prefs.edit().remove("tally_vmix_ip").apply()
     }
 
     private fun loadConfig() {
@@ -737,7 +749,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         form.addView(text("TALLY", 14f, CYAN, true).apply { setPadding(0, dp(20), 0, 0) })
         form.addView(text("vMix: aktifkan TCP API (port 8099).  ATEM Mini: HP & ATEM satu jaringan, port 9910.", 10f, MUTED))
         spTallySrc = spinner(form, "Sumber Tally", listOf("vMix (TCP API)", "ATEM Mini (langsung, tanpa PC)"))
-        etTallyIp = field(form, "IP ATEM (kosongkan = sama dengan IP PC vMix)", "mis. 192.168.1.240", InputType.TYPE_CLASS_TEXT)
+        etTallyIp = field(form, "IP ATEM (khusus ATEM, vMix memakai IP PC vMix)", "mis. 192.168.1.240", InputType.TYPE_CLASS_TEXT)
         etInput = field(form, "Nomor input kamera ini (HDMI 1 = 1)", "1", InputType.TYPE_CLASS_NUMBER); etApiPort = field(form, "Port Tally (vMix 8099 / ATEM 9910)", "8099", InputType.TYPE_CLASS_NUMBER)
         spTallySrc.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {

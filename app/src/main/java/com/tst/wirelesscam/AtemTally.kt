@@ -62,6 +62,20 @@ object AtemTally {
         } catch (_: Exception) {}
     }
 
+    /** Sama seperti di atas, untuk socket TCP (vMix). Panggil SEBELUM connect. */
+    @Suppress("DEPRECATION")
+    fun bindToWifi(ctx: Context, s: java.net.Socket) {
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = cm.allNetworks.firstOrNull {
+                val c = cm.getNetworkCapabilities(it)
+                c != null && (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            }
+            net?.bindSocket(s)
+        } catch (_: Exception) {}
+    }
+
     /**
      * Loop blocking; berhenti saat alive() false. onTally(program, preview) dipanggil tiap berubah
      * (-1 = belum diketahui). onLost() dipanggil saat tidak tersambung / terputus (lalu mencoba lagi).
