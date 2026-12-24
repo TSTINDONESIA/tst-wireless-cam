@@ -197,18 +197,18 @@ class TallyActivity : AppCompatActivity() {
         etName = field(form, "Nama Kamera (tampil besar)", prefs.getString("tally_name", "") ?: "", InputType.TYPE_CLASS_TEXT)
         form.addView(label("Sumber Tally", 10f, CYAN, true).apply { setPadding(0, dp(10), 0, dp(4)) })
         spSrc = Spinner(this).apply {
-            adapter = ArrayAdapter(this@TallyActivity, android.R.layout.simple_spinner_dropdown_item, listOf("vMix (TCP API)", "ATEM Mini (langsung, tanpa PC)"))
+            adapter = ArrayAdapter(this@TallyActivity, android.R.layout.simple_spinner_dropdown_item, listOf("vMix (TCP API)", "ATEM Mini (langsung, tanpa PC)", "RGBlink mini-pro (langsung, tanpa PC)"))
             background = rounded(PANEL_2, STROKE)
-            setSelection(prefs.getInt("tally_src", 0).coerceIn(0, 1))
+            setSelection(prefs.getInt("tally_src", 0).coerceIn(0, 2))
             form.addView(this, LinearLayout.LayoutParams(MATCH, dp(44)))
         }
-        etIp = field(form, "IP ATEM / IP PC vMix", tallyHost(), InputType.TYPE_CLASS_TEXT)
-        etPort = field(form, "Port Tally (vMix 8099 / ATEM 9910)", prefs.getString("apiport", "8099") ?: "8099", InputType.TYPE_CLASS_NUMBER)
+        etIp = field(form, "IP ATEM / mini-pro / PC vMix", tallyHost(), InputType.TYPE_CLASS_TEXT)
+        etPort = field(form, "Port Tally (vMix 8099 / ATEM 9910 / RGBlink 1000)", prefs.getString("apiport", "8099") ?: "8099", InputType.TYPE_CLASS_NUMBER)
         spSrc.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                 etIp.setText(tallyHost(pos))
                 val cur = etPort.text.toString().trim()
-                if (cur.isEmpty() || cur == "8099" || cur == "9910") etPort.setText(if (pos == 1) "9910" else "8099")
+                if (cur.isEmpty() || cur == "8099" || cur == "9910" || cur == "1000") etPort.setText(defaultPort(pos).toString())
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
@@ -243,13 +243,15 @@ class TallyActivity : AppCompatActivity() {
     // IP vMix dan IP ATEM disimpan terpisah supaya tidak saling menimpa.
     private fun pref(key: String) = prefs.getString(key, "")?.trim().orEmpty()
     private fun tallyHost(src: Int = prefs.getInt("tally_src", 0)): String =
-        if (src == 1) pref("tally_ip").ifEmpty { pref("ip") }
+        if (src != 0) pref("tally_ip").ifEmpty { pref("ip") }
         else pref("tally_vmix_ip").ifEmpty { pref("ip") }.ifEmpty { pref("tally_ip") }
+
+    private fun defaultPort(src: Int) = when (src) { 1 -> 9910; 2 -> RgbLinkTally.PORT; else -> 8099 }
 
     private fun baseSub(input: Int, host: String, port: Int) = "INPUT $input  •  $host:$port"
 
     private fun save() {
-        prefs.edit().putString("tally_name", etName.text.toString().trim()).putString(if (spSrc.selectedItemPosition == 1) "tally_ip" else "tally_vmix_ip", etIp.text.toString().trim())
+        prefs.edit().putString("tally_name", etName.text.toString().trim()).putString(if (spSrc.selectedItemPosition != 0) "tally_ip" else "tally_vmix_ip", etIp.text.toString().trim())
             .putString("apiport", etPort.text.toString().trim()).putString("input", etInput.text.toString().trim())
             .putInt("tally_src", spSrc.selectedItemPosition)
             .putBoolean("t_vib", swVibrate.isChecked).putBoolean("t_beep", swBeep.isChecked).putBoolean("t_flash", swFlash.isChecked)
@@ -262,9 +264,9 @@ class TallyActivity : AppCompatActivity() {
     private fun start() {
         stop()
         val host = tallyHost()
-        val atemSrc = prefs.getInt("tally_src", 0) == 1
+        val src = prefs.getInt("tally_src", 0)
         val typed = pref("apiport").toIntOrNull()
-        val port = if (typed == null || typed == (if (atemSrc) 8099 else 9910)) (if (atemSrc) 9910 else 8099) else typed
+        val port = if (typed == null || typed in listOf(8099, 9910, RgbLinkTally.PORT)) defaultPort(src) else typed
         val input = prefs.getString("input", "1")?.trim()?.toIntOrNull() ?: 0
         val name = prefs.getString("tally_name", "")?.trim().orEmpty()
         nameView.text = name.ifEmpty { if (input > 0) "CAM $input" else "CAM" }
@@ -272,9 +274,14 @@ class TallyActivity : AppCompatActivity() {
         sub.text = baseSub(input, host, port)
         apply(T_OFFLINE)
         val g = gen.get()
-        val atem = prefs.getInt("tally_src", 0) == 1
         atemInfo = ""
-        thread = Thread { if (atem) atemLoop(g, host, port, input) else loop(g, host, port, input) }.apply { isDaemon = true; start() }
+        thread = Thread {
+            when (src) {
+                1 -> atemLoop(g, host, port, input)
+                2 -> rgbLoop(g, host, port, input)
+                else -> loop(g, host, port, input)
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     private fun stop() {
@@ -292,6 +299,23 @@ class TallyActivity : AppCompatActivity() {
     // ATEM Mini langsung (UDP 9910). Input HDMI N = sumber N.
     private fun atemLoop(g: Int, host: String, port: Int, input: Int) {
         AtemTally.run(host, port, { g == gen.get() },
+            { pgm, pvw ->
+                atemInfo = "PGM $pgm • PVW $pvw"
+                post(g, when (input) { pgm -> T_PROGRAM; pvw -> T_PREVIEW; else -> T_IDLE })
+            },
+            { atemInfo = ""; post(g, T_OFFLINE) },
+            { msg ->
+                if (g == gen.get()) runOnUiThread {
+                    if (g == gen.get() && curState == T_OFFLINE)
+                        sub.text = baseSub(input, host, port) + (if (msg.isEmpty()) "" else "\n$msg")
+                }
+            },
+            { s -> AtemTally.bindToWifi(this@TallyActivity, s) })
+    }
+
+    // RGBlink mini-pro langsung (UDP 1000). Input HDMI N = nomor N.
+    private fun rgbLoop(g: Int, host: String, port: Int, input: Int) {
+        RgbLinkTally.run(host, port, { g == gen.get() },
             { pgm, pvw ->
                 atemInfo = "PGM $pgm • PVW $pvw"
                 post(g, when (input) { pgm -> T_PROGRAM; pvw -> T_PREVIEW; else -> T_IDLE })
@@ -439,9 +463,9 @@ class TallyActivity : AppCompatActivity() {
         val scale = bat?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val pct = if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "?"
         val online = curState == T_IDLE || curState == T_PREVIEW || curState == T_PROGRAM
-        val atem = prefs.getInt("tally_src", 0) == 1
-        statusLine.text = "BAT $pct   •   ${if (atem) "ATEM" else "vMix"} ${if (online) "● ONLINE" else "○ OFFLINE"}" +
-            (if (atem && online && atemInfo.isNotEmpty()) "   •   $atemInfo" else "")
+        val src = prefs.getInt("tally_src", 0)
+        statusLine.text = "BAT $pct   •   ${when (src) { 1 -> "ATEM"; 2 -> "RGBlink"; else -> "vMix" }} ${if (online) "● ONLINE" else "○ OFFLINE"}" +
+            (if (src != 0 && online && atemInfo.isNotEmpty()) "   •   $atemInfo" else "")
     }
 
     private val ticker = object : Runnable {

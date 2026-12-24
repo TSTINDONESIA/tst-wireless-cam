@@ -311,10 +311,18 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     // Connects to the vMix TCP API (default port 8099) and sends "SUBSCRIBE TALLY".
     // vMix answers "TALLY OK 0120..." : one digit per input (0 = off, 1 = Program, 2 = Preview).
     // Sumber tally: 0 = vMix (TCP API 8099), 1 = ATEM Mini langsung (UDP 9910, input HDMI N = nomor N).
-    private fun tallyDefaultPort(src: Int) = if (src == 1) AtemTally.PORT else 8099
+    private fun tallyDefaultPort(src: Int) = when (src) { 1 -> AtemTally.PORT; 2 -> RgbLinkTally.PORT; else -> 8099 }
 
     private fun atemLoop(gen: Int, host: String, port: Int, input: Int) {
         AtemTally.run(host, port, { gen == tallyGen.get() },
+            { pgm, pvw -> postTally(gen, when (input) { pgm -> T_PROGRAM; pvw -> T_PREVIEW; else -> T_IDLE }) },
+            { postTally(gen, T_OFFLINE) },
+            {},
+            { s -> AtemTally.bindToWifi(this, s) })
+    }
+
+    private fun rgbLoop(gen: Int, host: String, port: Int, input: Int) {
+        RgbLinkTally.run(host, port, { gen == tallyGen.get() },
             { pgm, pvw -> postTally(gen, when (input) { pgm -> T_PROGRAM; pvw -> T_PREVIEW; else -> T_IDLE }) },
             { postTally(gen, T_OFFLINE) },
             {},
@@ -326,17 +334,22 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         if (!::swTally.isInitialized || !swTally.isChecked) { applyTally(T_OFF); return }
         // vMix selalu memakai IP PC vMix. Kolom IP ATEM hanya berlaku untuk sumber ATEM.
         val pcIp = etIp.text.toString().trim()
-        val host = if (spTallySrc.selectedItemPosition == 1) etTallyIp.text.toString().trim().ifEmpty { pcIp } else pcIp
+        val host = if (spTallySrc.selectedItemPosition != 0) etTallyIp.text.toString().trim().ifEmpty { pcIp } else pcIp
         val src = spTallySrc.selectedItemPosition
         val typed = etApiPort.text.toString().trim().toIntOrNull()
         // Port bawaan sumber lain yang tertinggal (8099 / 9910) diabaikan.
-        val apiPort = if (typed == null || typed == tallyDefaultPort(1 - src)) tallyDefaultPort(src) else typed
+        val apiPort = if (typed == null || typed in listOf(8099, AtemTally.PORT, RgbLinkTally.PORT)) tallyDefaultPort(src) else typed
         val input = etInput.text.toString().trim().toIntOrNull() ?: 0
         if (host.isEmpty() || input < 1) { applyTally(T_OFF); return }
         val gen = tallyGen.get()
         applyTally(T_OFFLINE)
-        val atem = spTallySrc.selectedItemPosition == 1
-        tallyThread = Thread { if (atem) atemLoop(gen, host, apiPort, input) else tallyLoop(gen, host, apiPort, input) }.apply { isDaemon = true; start() }
+        tallyThread = Thread {
+            when (src) {
+                1 -> atemLoop(gen, host, apiPort, input)
+                2 -> rgbLoop(gen, host, apiPort, input)
+                else -> tallyLoop(gen, host, apiPort, input)
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     private fun stopTally() {
@@ -600,7 +613,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         etName.setText(prefs.getString("name", "TST CAM 01")); etIp.setText(prefs.getString("ip", "")); etPort.setText(prefs.getString("port", "9001"))
         resIdx = prefs.getInt("res", 1).coerceIn(0, resNames.lastIndex); fpsIdx = prefs.getInt("fps", 1).coerceIn(0, fpsList.lastIndex); wbIdx = prefs.getInt("wb", 0).coerceIn(0, wbModes.lastIndex); stabIdx = prefs.getInt("stab", 0).coerceIn(0, 2); spMode.setSelection(prefs.getInt("mode", 1).coerceIn(0, modeNames.lastIndex))
         swAuto.isChecked = prefs.getBoolean("auto", true); swAutoStart.isChecked = prefs.getBoolean("autostart", false)
-        spTallySrc.setSelection(prefs.getInt("tally_src", 0).coerceIn(0, 1)); etTallyIp.setText(prefs.getString("tally_ip", ""))
+        spTallySrc.setSelection(prefs.getInt("tally_src", 0).coerceIn(0, 2)); etTallyIp.setText(prefs.getString("tally_ip", ""))
         etApiPort.setText(prefs.getString("apiport", "8099")); etInput.setText(prefs.getString("input", "1")); swTally.isChecked = prefs.getBoolean("tally", true)
         swTallyVib.isChecked = prefs.getBoolean("t_vib", true); swTallyBeep.isChecked = prefs.getBoolean("t_beep", false)
     }
@@ -747,14 +760,14 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         settingsInfo = text("", 10f, MUTED); form.addView(settingsInfo)
         etName = field(form, "Nama Kamera", "TST CAM 01", InputType.TYPE_CLASS_TEXT); etIp = field(form, "IP PC vMix", "192.168.1.10", InputType.TYPE_CLASS_TEXT); etPort = field(form, "SRT Port", "9001", InputType.TYPE_CLASS_NUMBER)
         form.addView(text("TALLY", 14f, CYAN, true).apply { setPadding(0, dp(20), 0, 0) })
-        form.addView(text("vMix: aktifkan TCP API (port 8099).  ATEM Mini: HP & ATEM satu jaringan, port 9910.", 10f, MUTED))
-        spTallySrc = spinner(form, "Sumber Tally", listOf("vMix (TCP API)", "ATEM Mini (langsung, tanpa PC)"))
-        etTallyIp = field(form, "IP ATEM (khusus ATEM, vMix memakai IP PC vMix)", "mis. 192.168.1.240", InputType.TYPE_CLASS_TEXT)
-        etInput = field(form, "Nomor input kamera ini (HDMI 1 = 1)", "1", InputType.TYPE_CLASS_NUMBER); etApiPort = field(form, "Port Tally (vMix 8099 / ATEM 9910)", "8099", InputType.TYPE_CLASS_NUMBER)
+        form.addView(text("vMix: aktifkan TCP API (port 8099).  ATEM Mini: port 9910.  RGBlink mini-pro: port 1000.", 10f, MUTED))
+        spTallySrc = spinner(form, "Sumber Tally", listOf("vMix (TCP API)", "ATEM Mini (langsung, tanpa PC)", "RGBlink mini-pro (langsung, tanpa PC)"))
+        etTallyIp = field(form, "IP ATEM / mini-pro (vMix memakai IP PC vMix)", "mis. 192.168.1.240", InputType.TYPE_CLASS_TEXT)
+        etInput = field(form, "Nomor input kamera ini (HDMI 1 = 1)", "1", InputType.TYPE_CLASS_NUMBER); etApiPort = field(form, "Port Tally (vMix 8099 / ATEM 9910 / RGBlink 1000)", "8099", InputType.TYPE_CLASS_NUMBER)
         spTallySrc.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                 val cur = etApiPort.text.toString().trim()
-                if (cur.isEmpty() || cur == "8099" || cur == "9910") etApiPort.setText(tallyDefaultPort(pos).toString())
+                if (cur.isEmpty() || cur == "8099" || cur == "9910" || cur == "1000") etApiPort.setText(tallyDefaultPort(pos).toString())
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
