@@ -64,3 +64,8 @@ Workflow GitHub Actions pada `.github/workflows/build.yml` tetap dipertahankan. 
 
 ## Catatan
 FPS/resolusi tetap mengikuti kemampuan encoder dan kamera Android yang digunakan. Manual ISO, shutter, focus, exposure, dan aperture bergantung pada dukungan Camera2 masing-masing perangkat.
+
+## Pesan Operator ↔ Kameramen
+1. Buka aplikasi di HP kameramen (mode kamera atau Tally Only), tekan **PESAN** untuk melihat alamat.
+2. Operator (PC/HP, Wi-Fi yang sama) membuka `http://IP-HP:8088` di browser.
+3. Pesan tampil besar di HP kameramen. Balasan **OK / ULANGI / TUNGGU** muncul di halaman operator.

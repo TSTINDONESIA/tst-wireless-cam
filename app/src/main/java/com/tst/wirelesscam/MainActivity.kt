@@ -183,6 +183,10 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         ui.post(ticker)
     }
 
+    override fun onResume() { super.onResume(); ChatLink.attach(this) }
+
+    override fun onPause() { super.onPause(); ChatLink.detach() }
+
     override fun onDestroy() {
         stopTally()
         tallyPulse?.cancel()

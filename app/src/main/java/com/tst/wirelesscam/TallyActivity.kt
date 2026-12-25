@@ -120,6 +120,10 @@ class TallyActivity : AppCompatActivity() {
         ui.post(ticker)
     }
 
+    override fun onResume() { super.onResume(); ChatLink.attach(this) }
+
+    override fun onPause() { super.onPause(); ChatLink.detach() }
+
     override fun onDestroy() {
         stop()
         ui.removeCallbacksAndMessages(null)
